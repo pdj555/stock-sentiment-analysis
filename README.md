@@ -50,7 +50,7 @@ npm run dev                  # http://localhost:3000
 | Next.js web | `npm run dev` |
 | Python UI | `python3 -m stock_sentiment ui` |
 
-The web classifier uses the OpenAI Agents SDK. Ollama runs Chat Completions with reasoning disabled; the AI Gateway keeps its Responses API JSON schema. Every retry and provider fallback shares a 45-second classification deadline. Incomplete model output is rejected. News retrieval has its own timeout.
+The web classifier makes one structured AI SDK call per batch. Ollama runs Chat Completions with reasoning disabled. If a route is out of credits, rate limited, or down, the request moves to the next one. Every retry and fallback shares a 45-second deadline. Incomplete model output is rejected. News retrieval has its own timeout.
 
 Model routing is explicit:
 
@@ -58,10 +58,10 @@ Model routing is explicit:
 | :-- | :-- |
 | `OPENAI_API_KEY` | Classification via CLI (or `OLLAMA_API_KEY`) |
 | `OLLAMA_API_KEY` | Web app / Ollama Cloud. Bare `AI_MODEL` ids run here |
-| `AI_MODEL` | Web app model. Default: `openai/gpt-5.6-luna` (Vercel AI Gateway) |
+| `AI_MODEL` | Web app model. Default: `openai/gpt-oss-120b` (Vercel AI Gateway, free tier) |
 | `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` | Auth for web `provider/model` ids |
-| `AI_FALLBACK_MODEL` | Optional fallback model, same routing rules |
-| `OLLAMA_BASE_URL` / `AI_GATEWAY_BASE_URL` | Optional endpoint overrides |
+| `AI_FALLBACK_MODEL` | Optional fallback, same routing rules. Each cloud's default comes after it: `gpt-oss:120b` on Ollama, `openai/gpt-oss-120b` on the gateway |
+| `OLLAMA_BASE_URL` | Optional Ollama endpoint override |
 | `NEWSAPI_KEY` | Optional; preferred in `--source auto` |
 | `OPENAI_MODEL` | CLI override model (see repo defaults) |
 
