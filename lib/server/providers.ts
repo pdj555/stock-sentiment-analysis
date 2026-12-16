@@ -1,14 +1,15 @@
 /**
  * Model routing. The model id picks the route: a bare id (`gpt-oss:120b`) runs on
  * Ollama Cloud; a `provider/model` id (`openai/gpt-5.6-luna`) runs on the Vercel AI
- * Gateway. `AI_MODEL` is the primary. The second route is `AI_FALLBACK_MODEL`, or
- * `DEFAULT_MODEL` on the gateway, so one exhausted account cannot take the app down.
+ * Gateway. The chain is `AI_MODEL`, then `AI_FALLBACK_MODEL`, then each cloud's
+ * default, so one unpaid model or exhausted account cannot take the app down.
  */
 
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createGateway, type LanguageModel } from "ai";
 
 export const DEFAULT_MODEL = "openai/gpt-5.6-luna";
+export const DEFAULT_OLLAMA_MODEL = "gpt-oss:120b";
 
 export type Provider =
   | { name: "ollama"; model: string; apiKey: string; baseUrl: string }
@@ -30,8 +31,8 @@ function route(model: string, env: Env): Provider | null {
 /** Ordered routes, primary first; routes without credentials are dropped. */
 export function resolveProviders(env: Env): Provider[] {
   const primary = env("AI_MODEL") || env("OLLAMA_MODEL") || env("OPENAI_MODEL") || DEFAULT_MODEL;
-  const fallback = env("AI_FALLBACK_MODEL") || DEFAULT_MODEL;
-  return [...new Set([primary, fallback])]
+  const models = [primary, env("AI_FALLBACK_MODEL"), DEFAULT_OLLAMA_MODEL, DEFAULT_MODEL];
+  return [...new Set(models.filter(Boolean))]
     .map((model) => route(model, env))
     .filter((provider): provider is Provider => provider !== null);
 }

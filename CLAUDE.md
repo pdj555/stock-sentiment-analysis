@@ -43,7 +43,7 @@ The web app picks its provider from the active model id: a bare id (`gpt-oss:120
 ```
 AI_MODEL=openai/gpt-5.6-luna            # default; Vercel AI Gateway (OpenAI)
 # AI_MODEL=gpt-oss:120b                 # Ollama Cloud (bare id)
-# AI_FALLBACK_MODEL=...                 # second route; default openai/gpt-5.6-luna
+# AI_FALLBACK_MODEL=...                 # optional second route; then gpt-oss:120b, then openai/gpt-5.6-luna
 ```
 Ollama ids need `OLLAMA_API_KEY`; gateway ids authenticate with `AI_GATEWAY_API_KEY`, or automatically with Vercel OIDC on Vercel. Auth, billing (402), quota, not-found and 5xx failures move to the next route. Unset `AI_MODEL` falls back to `OLLAMA_MODEL`, then `OPENAI_MODEL`, then `openai/gpt-5.6-luna`. Routing lives in `lib/server/providers.ts`. The Python CLI is unchanged (Ollama/OpenAI only).
 

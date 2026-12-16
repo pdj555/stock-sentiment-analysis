@@ -53,7 +53,7 @@ test("off Vercel without a gateway key, Ollama stands alone", () => {
   );
 });
 
-test("AI_FALLBACK_MODEL adds a second route", () => {
+test("AI_FALLBACK_MODEL comes right after the primary", () => {
   const providers = resolveProviders(
     envFrom({
       AI_MODEL: "gpt-oss:120b",
@@ -63,8 +63,26 @@ test("AI_FALLBACK_MODEL adds a second route", () => {
     }),
   );
   assert.deepEqual(
-    providers.map((p) => p.name),
-    ["ollama", "gateway"],
+    providers.map((p) => [p.name, p.model]),
+    [
+      ["ollama", "gpt-oss:120b"],
+      ["gateway", "anthropic/claude-sonnet-5"],
+      ["gateway", "openai/gpt-5.6-luna"],
+    ],
+  );
+});
+
+test("an unpaid Ollama model falls back to the Ollama default, then the gateway", () => {
+  const providers = resolveProviders(
+    envFrom({ AI_MODEL: "glm-5.2", OLLAMA_API_KEY: "k", VERCEL: "1" }),
+  );
+  assert.deepEqual(
+    providers.map((p) => [p.name, p.model]),
+    [
+      ["ollama", "glm-5.2"],
+      ["ollama", "gpt-oss:120b"],
+      ["gateway", "openai/gpt-5.6-luna"],
+    ],
   );
 });
 
@@ -86,8 +104,12 @@ test("unset model env defaults to openai/gpt-5.6-luna on the gateway", () => {
   assert.equal(primary.model, "openai/gpt-5.6-luna");
 });
 
-test("Ollama key alone does not select the gateway default", () => {
-  assert.deepEqual(resolveProviders(envFrom({ OLLAMA_API_KEY: "k" })), []);
+test("an Ollama key alone runs the Ollama default", () => {
+  const providers = resolveProviders(envFrom({ OLLAMA_API_KEY: "k" }));
+  assert.deepEqual(
+    providers.map((p) => [p.name, p.model]),
+    [["ollama", "gpt-oss:120b"]],
+  );
 });
 
 test("fallback eligibility covers auth, billing, quota, not-found, and 5xx but not 400", () => {
