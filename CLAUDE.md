@@ -43,11 +43,11 @@ The web app picks its provider from the active model id: a bare id (`gpt-oss:120
 ```
 AI_MODEL=openai/gpt-5.6-luna            # default; Vercel AI Gateway (OpenAI)
 # AI_MODEL=gpt-oss:120b                 # Ollama Cloud (bare id)
-# AI_FALLBACK_MODEL=...                 # optional second route if the primary is capped/down
+# AI_FALLBACK_MODEL=...                 # second route; default openai/gpt-5.6-luna
 ```
-Ollama ids need `OLLAMA_API_KEY`; gateway ids authenticate with `AI_GATEWAY_API_KEY`, or automatically with `VERCEL_OIDC_TOKEN` on Vercel. Anonymous requests only ever use `AI_MODEL`. Unset `AI_MODEL` falls back to `OLLAMA_MODEL`, then `OPENAI_MODEL`, then `openai/gpt-5.6-luna`. Routing lives in `lib/server/providers.ts`. The Python CLI is unchanged (Ollama/OpenAI only).
+Ollama ids need `OLLAMA_API_KEY`; gateway ids authenticate with `AI_GATEWAY_API_KEY`, or automatically with Vercel OIDC on Vercel. Auth, billing (402), quota, not-found and 5xx failures move to the next route. Unset `AI_MODEL` falls back to `OLLAMA_MODEL`, then `OPENAI_MODEL`, then `openai/gpt-5.6-luna`. Routing lives in `lib/server/providers.ts`. The Python CLI is unchanged (Ollama/OpenAI only).
 
-The web classifier lives in `lib/server/agent.ts`. It binds an explicit SDK model and client to each provider attempt, keeping concurrent requests isolated. Ollama uses Chat Completions with `reasoning_effort=none`; the gateway uses Responses with the existing JSON schema. The application owns retries under one shared 45-second deadline. SDK tracing and response storage are disabled.
+The web classifier lives in `lib/server/agent.ts`: one AI SDK `generateText` call with a JSON schema per batch. Ollama uses Chat Completions with `reasoning_effort=none`; the gateway uses the AI SDK gateway provider. Retries and fallbacks share one 45-second deadline.
 
 ### GitHub Actions secrets
 

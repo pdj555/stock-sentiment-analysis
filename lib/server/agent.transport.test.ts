@@ -1,1045 +1,277 @@
 import assert from "node:assert/strict";
-import { afterEach, test } from "node:test";
-import { addTraceProcessor } from "@openai/agents";
+import test from "node:test";
 
-import { analyze } from "./analysis";
-
+import { classifyArticles } from "./agent";
 import { ConfigError, UpstreamError } from "./errors";
-import { __testOnly, classifyArticles } from "./agent";
 import type { RawArticle } from "./news";
 import type { Provider } from "./providers";
 
-const ARTICLE: RawArticle = {
-  articleId: "a1",
-  title: "Headline",
-  description: "Body",
-  source: "Src",
-  url: "https://example.com/a1",
-  publishedAt: null,
+const PRIMARY: Provider = {
+  name: "ollama",
+  model: "gpt-oss:120b",
+  apiKey: "primary-key",
+  baseUrl: "https://primary.test/v1",
 };
+const FALLBACK: Provider = { ...PRIMARY, apiKey: "fallback-key", baseUrl: "https://fallback.test/v1" };
 
-const SECOND_ARTICLE: RawArticle = {
-  ...ARTICLE,
-  articleId: "a2",
-  url: "https://example.com/a2",
-};
+const ARTICLES: RawArticle[] = ["a", "b"].map((id) => ({
+  articleId: id,
+  title: `Title ${id}`,
+  description: `Description ${id}`,
+  url: `https://example.com/${id}`,
+  source: "Example",
+  publishedAt: new Date("2026-01-01T00:00:00Z"),
+}));
 
-const OK_TEXT = JSON.stringify({
+const ROWS = {
   results: [
-    {
-      article_id: "a1",
-      label: "positive",
-      score: 0.5,
-      confidence: 0.8,
-      reason: "good",
-    },
+    { article_id: "a", label: "positive", score: 0.6, confidence: 0.8, reason: "beat" },
+    { article_id: "b", label: "negative", score: -0.4, confidence: 0.7, reason: "miss" },
   ],
-});
+};
 
-function payload(text: string, gateway = false) {
-  return gateway
-    ? {
-        id: "resp_test",
-        object: "response",
-        status: "completed",
-        output: [
-          {
-            id: "msg_test",
-            type: "message",
-            status: "completed",
-            role: "assistant",
-            content: [{ type: "output_text", text, annotations: [] }],
-          },
-        ],
-      }
-    : {
-        id: "chat_test",
-        object: "chat.completion",
-        choices: [
-          {
-            index: 0,
-            finish_reason: "stop",
-            message: { role: "assistant", content: text },
-          },
-        ],
-      };
+type Call = { url: string; headers: Headers; body: Record<string, unknown> };
+type Reply = (call: Call, signal?: AbortSignal) => Response | Promise<Response>;
+
+function completion(content: string, finishReason = "stop"): Response {
+  return Response.json({
+    id: "chatcmpl-1",
+    created: 0,
+    model: "gpt-oss:120b",
+    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: finishReason }],
+    usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+  });
 }
 
-const OLLAMA: Provider = {
-  name: "ollama",
-  apiKey: "k1",
-  baseUrl: "https://ollama.com/v1",
-  model: "gpt-oss:120b",
-};
-const GATEWAY: Provider = {
-  name: "gateway",
-  apiKey: "k2",
-  baseUrl: "https://ai-gateway.vercel.sh/v1",
-  model: "anthropic/claude-sonnet-5",
-};
+function status(code: number, body = "{}"): Response {
+  // retry-after-ms keeps the SDK's own retries instant under test.
+  return new Response(body, { status: code, headers: { "retry-after-ms": "0" } });
+}
 
-const realFetch = globalThis.fetch;
-afterEach(() => {
-  globalThis.fetch = realFetch;
-});
-
-/** Replace fetch with a per-host handler and record which hosts were called. */
-function stubFetch(
-  handler: (url: string, init?: RequestInit) => Response | Promise<Response>,
-) {
-  const calls: string[] = [];
-  globalThis.fetch = (async (
-    input: string | URL | Request,
-    init?: RequestInit,
-  ) => {
-    const url = String(input);
-    calls.push(url);
-    const response = await handler(url, init);
-    response.headers.set("content-type", "application/json");
-    return response;
+/** Run `fn` with fetch answered by `reply`, returning every request made. */
+async function withFetch(reply: Reply, fn: () => Promise<void>): Promise<Call[]> {
+  const original = globalThis.fetch;
+  const calls: Call[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const call: Call = {
+      url: String(input),
+      headers: new Headers(init?.headers),
+      body: JSON.parse(String(init?.body ?? "{}")),
+    };
+    calls.push(call);
+    return reply(call, init?.signal ?? undefined);
   }) as typeof fetch;
+  try {
+    await fn();
+  } finally {
+    globalThis.fetch = original;
+  }
   return calls;
 }
 
-function serialTest(name: string, fn: () => void | Promise<void>) {
-  return test(name, { concurrency: false }, fn);
-}
+const classify = (providers: Provider[] = [PRIMARY], deadlineMs?: number) =>
+  classifyArticles({ ticker: "TSLA", articles: ARTICLES, providers, deadlineMs });
 
-serialTest("falls over from a rate-limited Ollama to the gateway", async () => {
-  const calls = stubFetch((url) =>
-    url.includes("ollama.com")
-      ? new Response("rate limited", { status: 429 })
-      : new Response(
-          JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-          { status: 200 },
-        ),
+test("sends one structured Chat Completions request to Ollama", async () => {
+  let result: Awaited<ReturnType<typeof classify>> | undefined;
+  const calls = await withFetch(
+    () => completion(JSON.stringify(ROWS)),
+    async () => {
+      result = await classify();
+    },
   );
-
-  const result = await classifyArticles({
-    ticker: "TSLA",
-    articles: [ARTICLE],
-    providers: [OLLAMA, GATEWAY],
-  });
-
-  assert.equal(result.results[0].label, "positive");
-  assert.equal(result.results[0].classified, true);
-  assert.ok(
-    calls.some((c) => c.includes("ollama.com")),
-    "tried ollama",
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.url, "https://primary.test/v1/chat/completions");
+  assert.equal(call.headers.get("authorization"), "Bearer primary-key");
+  assert.equal(call.body.model, "gpt-oss:120b");
+  assert.equal(call.body.reasoning_effort, "none");
+  assert.equal(call.body.max_tokens, 3200);
+  assert.equal((call.body.response_format as { type: string }).type, "json_schema");
+  const messages = call.body.messages as { role: string; content: string }[];
+  assert.deepEqual(
+    messages.map((m) => m.role),
+    ["system", "user"],
   );
-  assert.ok(
-    calls.some((c) => c.includes("ai-gateway.vercel.sh")),
-    "tried gateway",
+  assert.match(messages[0].content, /untrusted data/);
+  const user = JSON.parse(messages[1].content);
+  assert.equal(user.ticker, "TSLA");
+  assert.deepEqual(
+    user.articles.map((a: { article_id: string }) => a.article_id),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    result?.results.map((r) => [r.articleId, r.label, r.score, r.classified]),
+    [
+      ["a", "positive", 0.6, true],
+      ["b", "negative", -0.4, true],
+    ],
+  );
+  assert.deepEqual(result?.warnings, []);
+});
+
+test("retries a transient 503 on the same route", async () => {
+  let attempt = 0;
+  const calls = await withFetch(
+    () => (attempt++ === 0 ? status(503) : completion(JSON.stringify(ROWS))),
+    async () => {
+      const { results } = await classify([PRIMARY, FALLBACK]);
+      assert.equal(results.length, 2);
+    },
+  );
+  assert.deepEqual(
+    calls.map((c) => c.url),
+    ["https://primary.test/v1/chat/completions", "https://primary.test/v1/chat/completions"],
   );
 });
 
-serialTest("marks synthesized missing rows as unclassified", async () => {
-  stubFetch(
-    (url) =>
-      new Response(
-        JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-        { status: 200 },
-      ),
+test("falls over from a rate-limited primary to the fallback", async () => {
+  const calls = await withFetch(
+    (call) => (call.url.startsWith("https://primary") ? status(429) : completion(JSON.stringify(ROWS))),
+    async () => {
+      const { results } = await classify([PRIMARY, FALLBACK]);
+      assert.equal(results.filter((r) => r.classified).length, 2);
+    },
   );
-
-  const result = await classifyArticles({
-    ticker: "TSLA",
-    articles: [ARTICLE, SECOND_ARTICLE],
-    providers: [OLLAMA],
-  });
-
-  assert.equal(result.results[0].classified, true);
-  assert.equal(result.results[1].classified, false);
+  assert.equal(calls.filter((c) => c.url.startsWith("https://primary")).length, 3);
+  assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fallback-key");
 });
 
-serialTest(
-  "a rejected primary key (401) fails over to the fallback",
-  async () => {
-    stubFetch((url) =>
-      url.includes("ollama.com")
-        ? new Response("unauthorized", { status: 401 })
-        : new Response(
-            JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-            { status: 200 },
-          ),
-    );
-
-    const result = await classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA, GATEWAY],
-    });
-    assert.equal(result.results[0].label, "positive");
-  },
-);
-
-serialTest(
-  "a not-found model (404) on the primary fails over to the fallback",
-  async () => {
-    const calls = stubFetch((url) =>
-      url.includes("ollama.com")
-        ? new Response(
-            JSON.stringify({
-              error: {
-                message: 'model "gpt-5.5" not found',
-                type: "not_found_error",
-              },
-            }),
-            { status: 404 },
-          )
-        : new Response(
-            JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-            { status: 200 },
-          ),
-    );
-
-    const result = await classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA, GATEWAY],
-    });
-
-    assert.equal(result.results[0].label, "positive");
-    assert.ok(
-      calls.some((c) => c.includes("ollama.com")),
-      "tried ollama",
-    );
-    assert.ok(
-      calls.some((c) => c.includes("ai-gateway.vercel.sh")),
-      "tried gateway",
-    );
-  },
-);
-
-serialTest("400 from the primary is fatal and does not fall over", async () => {
-  const calls = stubFetch(() => new Response("bad request", { status: 400 }));
-
-  await assert.rejects(
-    classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA, GATEWAY],
-    }),
-    UpstreamError,
-  );
-  assert.ok(
-    !calls.some((c) => c.includes("ai-gateway.vercel.sh")),
-    "did not try fallback",
-  );
-});
-
-serialTest("a single rejected key surfaces a ConfigError", async () => {
-  stubFetch(() => new Response("unauthorized", { status: 401 }));
-
-  await assert.rejects(
-    classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA],
-    }),
-    ConfigError,
-  );
-});
-
-serialTest(
-  "all providers failing surfaces a combined UpstreamError",
-  async () => {
-    stubFetch(() => new Response("rate limited", { status: 429 }));
-
-    await assert.rejects(
-      classifyArticles({
-        ticker: "TSLA",
-        articles: [ARTICLE],
-        providers: [OLLAMA, GATEWAY],
-      }),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("ollama") &&
-        error.message.includes("gateway"),
-    );
-  },
-);
-
-serialTest(
-  "shares the 45-second deadline across fallback provider signals",
-  async () => {
-    let now = 1_000_000;
-    const timeouts: number[] = [];
-
-    const calls = stubFetch((url, init) => {
-      assert.ok(
-        init?.signal instanceof AbortSignal,
-        "request carries an abort signal",
-      );
-      if (url.includes("ollama.com")) {
-        now += 30_000;
-        return new Response("rate limited", { status: 429 });
-      }
-      return new Response(
-        JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-        { status: 200 },
-      );
-    });
-
-    const result = await __testOnly.classifyArticlesWithDeadline(
-      { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-      {
-        now: () => now,
-        timeoutSignal: (ms) => {
-          timeouts.push(ms);
-          return new AbortController().signal;
-        },
-      },
-    );
-
-    assert.equal(result.results[0].classified, true);
-    assert.equal(calls.length, 2);
-    assert.deepEqual(timeouts, [45_000, 15_000]);
-  },
-);
-
-serialTest(
-  "expires once across retries and fallbacks and maps it to an upstream timeout",
-  async () => {
-    let now = 2_000_000;
-    const timeouts: number[] = [];
-
-    const calls = stubFetch((url) => {
-      assert.ok(url.includes("ollama.com"));
-      now += 45_000;
-      return new Response("service error", { status: 500 });
-    });
-
-    await assert.rejects(
-      __testOnly.classifyArticlesWithDeadline(
-        { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-        {
-          now: () => now,
-          timeoutSignal: (ms) => {
-            timeouts.push(ms);
-            return new AbortController().signal;
-          },
-        },
-      ),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("ollama: timed out") &&
-        error.message.includes("gateway: timed out"),
-    );
-    assert.equal(
-      calls.length,
-      1,
-      "does not retry or start a fallback after expiry",
-    );
-    assert.deepEqual(timeouts, [45_000]);
-  },
-);
-
-serialTest(
-  "body-read aborts retry the provider before using the fallback",
-  async () => {
-    let now = 3_000_000;
-    const timeouts: number[] = [];
-
-    const calls = stubFetch((url) => {
-      if (url.includes("ollama.com")) {
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.error(new DOMException("body aborted", "AbortError"));
-            },
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response(
-        JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-        { status: 200 },
-      );
-    });
-
-    const result = await __testOnly.classifyArticlesWithDeadline(
-      { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-      {
-        now: () => now,
-        timeoutSignal: (ms) => {
-          timeouts.push(ms);
-          return new AbortController().signal;
-        },
-        sleep: async () => {},
-      },
-    );
-
-    assert.equal(result.results[0].classified, true);
-    assert.deepEqual(
-      calls.map((url) => new URL(url).host),
-      ["ollama.com", "ollama.com", "ollama.com", "ai-gateway.vercel.sh"],
-    );
-    assert.deepEqual(timeouts, [45_000, 45_000, 45_000, 45_000]);
-  },
-);
-
-serialTest(
-  "terminated response bodies retry the provider before using the fallback",
-  async () => {
-    let now = 3_500_000;
-    const timeouts: number[] = [];
-
-    const calls = stubFetch((url) => {
-      if (url.includes("ollama.com")) {
-        return new Response(
-          new ReadableStream({
-            start(controller) {
-              controller.error(new TypeError("terminated"));
-            },
-          }),
-          { status: 200 },
-        );
-      }
-      return new Response(
-        JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-        { status: 200 },
-      );
-    });
-
-    const result = await __testOnly.classifyArticlesWithDeadline(
-      { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-      {
-        now: () => now,
-        timeoutSignal: (ms) => {
-          timeouts.push(ms);
-          return new AbortController().signal;
-        },
-        sleep: async () => {},
-      },
-    );
-
-    assert.equal(result.results[0].classified, true);
-    assert.deepEqual(
-      calls.map((url) => new URL(url).host),
-      ["ollama.com", "ollama.com", "ollama.com", "ai-gateway.vercel.sh"],
-    );
-    assert.deepEqual(timeouts, [45_000, 45_000, 45_000, 45_000]);
-  },
-);
-
-serialTest(
-  "malformed JSON bodies are not mistaken for transport failures",
-  async () => {
-    const calls = stubFetch(() => new Response("{not-json", { status: 200 }));
-
-    await assert.rejects(
-      classifyArticles({
-        ticker: "TSLA",
-        articles: [ARTICLE],
-        providers: [OLLAMA, GATEWAY],
-      }),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("JSON") &&
-        !error.message.includes("timed out"),
-    );
-    assert.equal(
-      calls.length,
-      1,
-      "does not retry or fall back on malformed JSON",
-    );
-  },
-);
-
-serialTest(
-  "a response body completing after the deadline is rejected",
-  async () => {
-    let now = 4_000_000;
-    const timeouts: number[] = [];
-
-    const calls = stubFetch((url) => {
-      assert.ok(url.includes("ollama.com"));
-      return new Response(
-        new ReadableStream({
-          pull(controller) {
-            now += 45_000;
-            controller.enqueue(
-              new TextEncoder().encode(
-                JSON.stringify(payload(OK_TEXT, url.includes("ai-gateway"))),
-              ),
-            );
-            controller.close();
-          },
-        }),
-        { status: 200 },
-      );
-    });
-
-    await assert.rejects(
-      __testOnly.classifyArticlesWithDeadline(
-        { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-        {
-          now: () => now,
-          timeoutSignal: (ms) => {
-            timeouts.push(ms);
-            return new AbortController().signal;
-          },
-        },
-      ),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("ollama: timed out") &&
-        error.message.includes("gateway: timed out"),
-    );
-    assert.equal(
-      calls.length,
-      1,
-      "does not fetch a fallback after body overrun",
-    );
-    assert.deepEqual(timeouts, [45_000]);
-  },
-);
-
-serialTest(
-  "accepts a model that returns an article_id-keyed object (glm shape)",
-  async () => {
-    const keyed = {
-      a1: {
-        label: "positive",
-        score: 0.6,
-        confidence: 0.8,
-        reason: "beat estimates",
-      },
-    };
-    stubFetch(
-      () =>
-        new Response(JSON.stringify(payload(JSON.stringify(keyed))), {
-          status: 200,
-        }),
-    );
-
-    const result = await classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA],
-    });
-    assert.equal(result.results[0].articleId, "a1");
-    assert.equal(result.results[0].label, "positive");
-    assert.equal(result.results[0].score, 0.6);
-  },
-);
-
-serialTest("strips a markdown code fence around the JSON", async () => {
-  const fenced =
-    "```json\n" +
-    JSON.stringify({
-      results: [
-        {
-          article_id: "a1",
-          label: "negative",
-          score: -0.4,
-          confidence: 0.7,
-          reason: "probe",
-        },
-      ],
-    }) +
-    "\n```";
-  stubFetch(
-    () => new Response(JSON.stringify(payload(fenced)), { status: 200 }),
-  );
-
-  const result = await classifyArticles({
-    ticker: "TSLA",
-    articles: [ARTICLE],
-    providers: [OLLAMA],
-  });
-  assert.equal(result.results[0].label, "negative");
-});
-
-serialTest(
-  "a non-object JSON body is still a missing-results error",
-  async () => {
-    stubFetch(
-      () =>
-        new Response(JSON.stringify(payload('"just a string"')), {
-          status: 200,
-        }),
-    );
-
-    await assert.rejects(
-      classifyArticles({
-        ticker: "TSLA",
-        articles: [ARTICLE],
-        providers: [OLLAMA],
-      }),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("missing its results"),
-    );
-  },
-);
-
-serialTest("an empty provider chain is a ConfigError", async () => {
-  await assert.rejects(
-    classifyArticles({ ticker: "TSLA", articles: [ARTICLE], providers: [] }),
-    ConfigError,
-  );
-});
-
-serialTest(
-  "sends the bounded Ollama batch through Chat Completions",
-  async () => {
-    const calls = stubFetch((url, init) => {
-      assert.equal(url, "https://ollama.com/v1/chat/completions");
-      assert.equal(
-        new Headers(init?.headers).get("authorization"),
-        "Bearer k1",
-      );
-      const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, OLLAMA.model);
-      assert.equal(body.max_tokens, 3200);
-      assert.equal(body.reasoning_effort, "none");
-      assert.equal(body.store, false);
-      assert.equal(body.stream, false);
-      assert.equal(body.response_format, undefined);
-      assert.equal(body.tools, undefined);
-      assert.equal(init?.cache, "no-store");
-      const input = JSON.parse(
-        body.messages.find((item: { role: string }) => item.role === "user")
-          .content,
-      );
-      assert.equal(input.ticker, "TSLA");
-      assert.equal(input.articles[0].article_id, "a1");
-      assert.ok(input.articles[0].title.length <= 220);
-      assert.ok(input.articles[0].description.length <= 900);
-      return new Response(JSON.stringify(payload(OK_TEXT)));
-    });
-    await classifyArticles({
-      ticker: "TSLA",
-      articles: [
-        { ...ARTICLE, title: "x".repeat(500), description: "y".repeat(2000) },
-      ],
-      providers: [OLLAMA],
-    });
-    assert.equal(calls.length, 1);
-  },
-);
-
-serialTest(
-  "keeps the gateway Responses schema and server-selected model",
-  async () => {
-    stubFetch((url, init) => {
-      assert.equal(url, "https://ai-gateway.vercel.sh/v1/responses");
-      assert.equal(
-        new Headers(init?.headers).get("authorization"),
-        "Bearer k2",
-      );
-      const body = JSON.parse(String(init?.body));
-      assert.equal(body.model, GATEWAY.model);
-      assert.equal(body.max_output_tokens, 3200);
-      assert.equal(body.text.format.type, "json_schema");
-      assert.equal(body.text.format.strict, true);
-      assert.ok(body.text.format.schema.required.includes("results"));
-      assert.equal(body.reasoning, undefined);
-      assert.equal(body.store, false);
-      return new Response(JSON.stringify(payload(OK_TEXT, true)));
-    });
-    const result = await classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [GATEWAY],
-    });
-    assert.equal(result.results[0].classified, true);
-  },
-);
-
-serialTest(
-  "concurrent classifications keep distinct provider clients and credentials",
-  async () => {
-    const second = {
-      ...OLLAMA,
-      apiKey: "second-key",
-      baseUrl: "https://second.example/v1",
-      model: "second-model",
-    };
-    stubFetch(async (url, init) => {
-      await Promise.resolve();
-      const body = JSON.parse(String(init?.body));
-      const expected = url.includes("second.example") ? second : OLLAMA;
-      assert.equal(body.model, expected.model);
-      assert.equal(
-        new Headers(init?.headers).get("authorization"),
-        `Bearer ${expected.apiKey}`,
-      );
-      return new Response(JSON.stringify(payload(OK_TEXT)));
-    });
-    const results = await Promise.all(
-      [OLLAMA, second].map((provider) =>
-        classifyArticles({
-          ticker: "TSLA",
-          articles: [ARTICLE],
-          providers: [provider],
-        }),
-      ),
-    );
-    assert.ok(results.every((result) => result.results[0].classified));
-  },
-);
-
-serialTest(
-  "transient retries consume the shared budget with no SDK retry multiplication",
-  async () => {
-    let now = 0;
-    const timeouts: number[] = [];
-    const calls = stubFetch(() => {
-      now += 5_000;
-      return new Response("unavailable", { status: 503 });
-    });
-    await assert.rejects(
-      __testOnly.classifyArticlesWithDeadline(
-        { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA] },
-        {
-          now: () => now,
-          timeoutSignal: (ms) => {
-            timeouts.push(ms);
-            return new AbortController().signal;
-          },
-          sleep: async (ms) => {
-            now += ms;
-          },
-        },
-      ),
-      UpstreamError,
-    );
-    assert.equal(calls.length, 3);
-    assert.deepEqual(timeouts, [45_000, 39_200, 32_600]);
-  },
-);
-
-serialTest(
-  "an aborted SDK request cannot continue retries or fallback",
-  async () => {
-    let now = 0;
-    let requestSignal: AbortSignal | null = null;
-    const calls = stubFetch(
-      (_url, init) =>
-        new Promise<Response>((_resolve, reject) => {
-          requestSignal = init?.signal ?? null;
-          init?.signal?.addEventListener("abort", () => {
-            now = 45_000;
-            reject(new DOMException("aborted", "AbortError"));
-          });
-        }),
-    );
-    await assert.rejects(
-      __testOnly.classifyArticlesWithDeadline(
-        { ticker: "TSLA", articles: [ARTICLE], providers: [OLLAMA, GATEWAY] },
-        {
-          now: () => now,
-          timeoutSignal: () => {
-            const controller = new AbortController();
-            setImmediate(() => controller.abort());
-            return controller.signal;
-          },
-        },
-      ),
-      (error: unknown) =>
-        error instanceof UpstreamError && error.message.includes("timed out"),
-    );
-    assert.equal(calls.length, 1);
-    assert.ok((requestSignal as AbortSignal | null)?.aborted);
-  },
-);
-
-serialTest(
-  "rejects incomplete output even when its JSON happens to parse",
-  async () => {
-    for (const provider of [OLLAMA, GATEWAY]) {
-      stubFetch(() => {
-        const body = payload(OK_TEXT, provider.name === "gateway");
-        if (body.choices) body.choices[0].finish_reason = "length";
-        else body.status = "incomplete";
-        return new Response(JSON.stringify(body));
+test("a 400 from the primary is fatal and does not fall over", async () => {
+  const calls = await withFetch(
+    () => status(400),
+    async () => {
+      await assert.rejects(classify([PRIMARY, FALLBACK]), (error: unknown) => {
+        assert.ok(error instanceof UpstreamError);
+        assert.equal(error.message, "The AI request failed: ollama: HTTP 400.");
+        return true;
       });
-      await assert.rejects(
-        classifyArticles({
-          ticker: "TSLA",
-          articles: [ARTICLE],
-          providers: [provider],
-        }),
-        (error: unknown) =>
-          error instanceof UpstreamError &&
-          error.message.includes("output limit"),
-      );
-    }
-  },
-);
-
-serialTest("accepts bare arrays and nested article-keyed results", async () => {
-  const rows = JSON.parse(OK_TEXT).results;
-  for (const shape of [
-    rows,
-    { results: { a1: { ...rows[0], article_id: undefined } } },
-  ]) {
-    stubFetch(
-      () => new Response(JSON.stringify(payload(JSON.stringify(shape)))),
-    );
-    const result = await classifyArticles({
-      ticker: "TSLA",
-      articles: [ARTICLE],
-      providers: [OLLAMA],
-    });
-    assert.equal(result.results[0].classified, true);
-    assert.equal(result.results[0].articleId, "a1");
-  }
+    },
+  );
+  assert.equal(calls.length, 1);
 });
 
-serialTest(
-  "empty batches do not require credentials or make requests",
-  async () => {
-    const calls = stubFetch(() => {
-      throw new Error("unexpected request");
-    });
-    assert.deepEqual(
-      await classifyArticles({ ticker: "TSLA", articles: [], providers: [] }),
-      { results: [], warnings: [] },
-    );
-    assert.equal(calls.length, 0);
-  },
-);
-
-serialTest(
-  "never exposes provider error bodies in user-facing failures",
-  async () => {
-    const marker = "sensitive-provider-debug-details";
-    stubFetch(
-      () =>
-        new Response(JSON.stringify({ error: { message: marker } }), {
-          status: 400,
-        }),
-    );
-    await assert.rejects(
-      classifyArticles({
-        ticker: "TSLA",
-        articles: [ARTICLE],
-        providers: [OLLAMA],
-      }),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("HTTP 400") &&
-        !error.message.includes(marker),
-    );
-  },
-);
-
-serialTest("classifications do not emit workflow or model traces", async () => {
-  let events = 0;
-  addTraceProcessor({
-    onTraceStart: async () => {
-      events += 1;
-    },
-    onTraceEnd: async () => {
-      events += 1;
-    },
-    onSpanStart: async () => {
-      events += 1;
-    },
-    onSpanEnd: async () => {
-      events += 1;
-    },
-    shutdown: async () => {},
-    forceFlush: async () => {},
-  });
-  stubFetch(() => new Response(JSON.stringify(payload(OK_TEXT))));
-  await classifyArticles({
-    ticker: "TSLA",
-    articles: [ARTICLE],
-    providers: [OLLAMA],
-  });
-  assert.equal(events, 0);
-});
-
-serialTest(
-  "news through the SDK retains evidence coverage and limited-evidence holds",
-  async () => {
-    const overrides = {
-      AI_MODEL: OLLAMA.model,
-      AI_FALLBACK_MODEL: "",
-      OLLAMA_API_KEY: "fixture-key",
-      NEWSAPI_KEY: "",
-    };
-    const previous = Object.fromEntries(
-      Object.keys(overrides).map((name) => [name, process.env[name]]),
-    );
-    Object.assign(process.env, overrides);
-    let classifiedCount = 5;
-    const calls = stubFetch((url, init) => {
-      if (url.startsWith("https://news.google.com/rss/")) {
-        return new Response(
-          `<rss><channel>${Array.from(
-            { length: 5 },
-            (_, index) =>
-              `<item><title>Headline ${index}</title><link>https://example.com/${index}</link><description>Fixture news</description><source>Example</source></item>`,
-          ).join("")}</channel></rss>`,
-        );
-      }
-      assert.equal(url, "https://ollama.com/v1/chat/completions");
-      const body = JSON.parse(String(init?.body));
-      const input = JSON.parse(
-        body.messages.find((item: { role: string }) => item.role === "user")
-          .content,
-      );
-      const text = JSON.stringify({
-        results: input.articles
-          .slice(0, classifiedCount)
-          .map((article: { article_id: string }) => ({
-            article_id: article.article_id,
-            label: "positive",
-            score: 0.8,
-            confidence: 0.8,
-            reason: "Fixture positive catalyst",
-          })),
+test("a single rejected key is a configuration error", async () => {
+  await withFetch(
+    () => status(401),
+    async () => {
+      await assert.rejects(classify(), (error: unknown) => {
+        assert.ok(error instanceof ConfigError);
+        assert.match(error.message, /API key was rejected/);
+        return true;
       });
-      return new Response(JSON.stringify(payload(text)));
+    },
+  );
+});
+
+test("reports every failed route without leaking provider bodies", async () => {
+  await withFetch(
+    (call) =>
+      call.url.startsWith("https://primary")
+        ? status(401, '{"error":"secret detail sk-live-123"}')
+        : status(500, "internal trace"),
+    async () => {
+      await assert.rejects(classify([PRIMARY, FALLBACK]), (error: unknown) => {
+        assert.ok(error instanceof UpstreamError);
+        assert.equal(
+          error.message,
+          "The AI request failed: ollama: key rejected (HTTP 401); ollama: service error (HTTP 500).",
+        );
+        assert.doesNotMatch(error.message, /secret|sk-live|trace/);
+        return true;
+      });
+    },
+  );
+});
+
+test("one deadline covers every retry and fallback", async () => {
+  const hang: Reply = (_call, signal) =>
+    new Promise((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
     });
-    try {
-      const complete = await analyze(" tsla ");
-      assert.equal(complete.summary.ticker, "TSLA");
-      assert.equal(complete.summary.articles_analyzed, 5);
-      assert.equal(complete.evidence.coverage, 1);
-      assert.equal(complete.evidence.grade, "strong");
-      assert.equal(complete.evidence.drivers.length, 3);
-      assert.equal(complete.summary.classification_degraded, false);
-      assert.ok(complete.articles.every((article) => article.classified));
-
-      classifiedCount = 2;
-      const partial = await analyze("TSLA");
-      assert.equal(partial.summary.articles_analyzed, 2);
-      assert.equal(partial.evidence.coverage, 0.4);
-      assert.equal(partial.evidence.grade, "limited");
-      assert.equal(partial.summary.signal, "hold");
-      assert.equal(partial.summary.classification_degraded, true);
-      assert.equal(
-        partial.articles.filter((article) => article.classified).length,
-        2,
-      );
-      assert.equal(
-        calls.length,
-        4,
-        "one news fetch and one model request per analysis",
-      );
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
-  },
-);
-
-serialTest(
-  "ambient OpenAI headers cannot override or leak into provider requests",
-  async () => {
-    const overrides = {
-      OPENAI_CUSTOM_HEADERS:
-        "Authorization: Bearer unrelated-fixture-key\nX-Private-Header: unrelated-private-data\nOpenAI-Organization: unrelated-header-org",
-      OPENAI_ORG_ID: "unrelated-org",
-      OPENAI_PROJECT_ID: "unrelated-project",
-    };
-    const previous = Object.fromEntries(
-      Object.keys(overrides).map((name) => [name, process.env[name]]),
-    );
-    Object.assign(process.env, overrides);
-    stubFetch((url, init) => {
-      const headers = new Headers(init?.headers);
-      const provider = url.includes("ai-gateway") ? GATEWAY : OLLAMA;
-      assert.equal(headers.get("authorization"), `Bearer ${provider.apiKey}`);
-      assert.equal(headers.get("openai-organization"), null);
-      assert.equal(headers.get("openai-project"), null);
-      assert.equal(headers.get("x-private-header"), null);
-      return new Response(
-        JSON.stringify(payload(OK_TEXT, provider.name === "gateway")),
-      );
+  const started = Date.now();
+  // AbortSignal.timeout does not hold the event loop open; a server would.
+  const keepAlive = setTimeout(() => {}, 5_000);
+  const calls = await withFetch(hang, async () => {
+    await assert.rejects(classify([PRIMARY, FALLBACK], 50), (error: unknown) => {
+      assert.ok(error instanceof UpstreamError);
+      assert.equal(error.message, "The AI request failed: ollama: timed out.");
+      return true;
     });
-    try {
-      for (const provider of [OLLAMA, GATEWAY]) {
-        await classifyArticles({
-          ticker: "TSLA",
-          articles: [ARTICLE],
-          providers: [provider],
-        });
-      }
-    } finally {
-      for (const [name, value] of Object.entries(previous)) {
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    }
-  },
-);
+  });
+  clearTimeout(keepAlive);
+  assert.equal(calls.length, 1);
+  assert.ok(Date.now() - started < 2_000);
+});
 
-serialTest(
-  "rejects filtered output even when its JSON is parseable",
-  async () => {
-    stubFetch(() => {
-      const body = payload(OK_TEXT);
-      body.choices![0].finish_reason = "content_filter";
-      return new Response(JSON.stringify(body));
-    });
-    await assert.rejects(
-      classifyArticles({
-        ticker: "TSLA",
-        articles: [ARTICLE],
-        providers: [OLLAMA],
-      }),
-      (error: unknown) =>
-        error instanceof UpstreamError &&
-        error.message.includes("could not complete"),
-    );
-  },
-);
+test("an output-length stop is reported, not parsed", async () => {
+  await withFetch(
+    () => completion('{"results":[{"article_id":"a"', "length"),
+    async () => {
+      await assert.rejects(classify(), /reached its output limit/);
+    },
+  );
+});
 
-serialTest(
-  "model refusals produce a handled upstream failure without exposing refusal text",
-  async () => {
-    const refusal = "provider refusal fixture";
-    for (const provider of [OLLAMA, GATEWAY]) {
-      stubFetch(
-        () =>
-          new Response(
-            JSON.stringify(
-              provider.name === "ollama"
-                ? {
-                    id: "chat_refusal",
-                    choices: [
-                      {
-                        index: 0,
-                        finish_reason: "stop",
-                        message: { role: "assistant", content: null, refusal },
-                      },
-                    ],
-                  }
-                : {
-                    id: "resp_refusal",
-                    status: "completed",
-                    output: [
-                      {
-                        id: "msg_refusal",
-                        type: "message",
-                        role: "assistant",
-                        status: "completed",
-                        content: [{ type: "refusal", refusal }],
-                      },
-                    ],
-                  },
-            ),
-          ),
+test("a content filter stop is reported as declined", async () => {
+  await withFetch(
+    () => completion("", "content_filter"),
+    async () => {
+      await assert.rejects(classify(), /declined to classify/);
+    },
+  );
+});
+
+test("recovers JSON wrapped in reasoning and a code fence", async () => {
+  const wrapped = `<think>weighing it</think>\n\`\`\`json\n${JSON.stringify(ROWS)}\n\`\`\``;
+  await withFetch(
+    () => completion(wrapped),
+    async () => {
+      const { results } = await classify();
+      assert.equal(results.filter((r) => r.classified).length, 2);
+    },
+  );
+});
+
+test("prose with no JSON is an upstream error", async () => {
+  await withFetch(
+    () => completion("I cannot help with that."),
+    async () => {
+      await assert.rejects(classify(), /missing its results/);
+    },
+  );
+});
+
+test("skipped articles come back neutral and unclassified", async () => {
+  await withFetch(
+    () => completion(JSON.stringify({ results: ROWS.results.slice(0, 1) })),
+    async () => {
+      const { results, warnings } = await classify();
+      assert.deepEqual(
+        results.map((r) => [r.articleId, r.classified, r.score, r.confidence]),
+        [
+          ["a", true, 0.6, 0.8],
+          ["b", false, 0, 0],
+        ],
       );
-      await assert.rejects(
-        classifyArticles({
-          ticker: "TSLA",
-          articles: [ARTICLE],
-          providers: [provider],
-        }),
-        (error: unknown) =>
-          error instanceof UpstreamError && !error.message.includes(refusal),
-      );
-    }
-  },
-);
+      assert.deepEqual(warnings, [
+        "The model skipped 1 article; they were marked neutral with zero confidence.",
+      ]);
+    },
+  );
+});
+
+test("no articles means no request", async () => {
+  const calls = await withFetch(
+    () => completion("{}"),
+    async () => {
+      const result = await classifyArticles({ ticker: "TSLA", articles: [], providers: [PRIMARY] });
+      assert.deepEqual(result, { results: [], warnings: [] });
+    },
+  );
+  assert.equal(calls.length, 0);
+});
+
+test("an empty provider chain is a configuration error", async () => {
+  await assert.rejects(classify([]), ConfigError);
+});
