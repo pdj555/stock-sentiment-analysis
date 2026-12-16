@@ -58,9 +58,9 @@ Model routing is explicit:
 | :-- | :-- |
 | `OPENAI_API_KEY` | Classification via CLI (or `OLLAMA_API_KEY`) |
 | `OLLAMA_API_KEY` | Web app / Ollama Cloud. Bare `AI_MODEL` ids run here |
-| `AI_MODEL` | Web app model. Default: `openai/gpt-5.6-luna` (Vercel AI Gateway) |
+| `AI_MODEL` | Web app model. Default: `openai/gpt-oss-120b` (Vercel AI Gateway, free tier) |
 | `AI_GATEWAY_API_KEY` / `VERCEL_OIDC_TOKEN` | Auth for web `provider/model` ids |
-| `AI_FALLBACK_MODEL` | Optional fallback, same routing rules. Each cloud's default comes after it: `gpt-oss:120b` on Ollama, `openai/gpt-5.6-luna` on the gateway |
+| `AI_FALLBACK_MODEL` | Optional fallback, same routing rules. Each cloud's default comes after it: `gpt-oss:120b` on Ollama, `openai/gpt-oss-120b` on the gateway |
 | `OLLAMA_BASE_URL` | Optional Ollama endpoint override |
 | `NEWSAPI_KEY` | Optional; preferred in `--source auto` |
 | `OPENAI_MODEL` | CLI override model (see repo defaults) |

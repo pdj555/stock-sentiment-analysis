@@ -282,7 +282,8 @@ async function classifyOnce(
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       maxRetries: MAX_RETRIES,
       abortSignal,
-      ...(provider.name === "ollama" ? { reasoning: "none" as const } : {}),
+      // gpt-oss on the gateway accepts low, medium or high; Ollama takes none.
+      reasoning: provider.name === "ollama" ? "none" : "low",
     });
     if (abortSignal.aborted) throw new RouteError(null);
     if (result.finishReason === "length") throw new UpstreamError(TRUNCATED);

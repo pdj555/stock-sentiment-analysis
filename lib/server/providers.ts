@@ -1,14 +1,15 @@
 /**
  * Model routing. The model id picks the route: a bare id (`gpt-oss:120b`) runs on
- * Ollama Cloud; a `provider/model` id (`openai/gpt-5.6-luna`) runs on the Vercel AI
+ * Ollama Cloud; a `provider/model` id (`openai/gpt-oss-120b`) runs on the Vercel AI
  * Gateway. The chain is `AI_MODEL`, then `AI_FALLBACK_MODEL`, then each cloud's
- * default, so one unpaid model or exhausted account cannot take the app down.
+ * default, so one unpaid model or exhausted account cannot take the app down. Both
+ * defaults are gpt-oss 120b; the gateway one is on its free tier.
  */
 
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import { createGateway, type LanguageModel } from "ai";
 
-export const DEFAULT_MODEL = "openai/gpt-5.6-luna";
+export const DEFAULT_MODEL = "openai/gpt-oss-120b";
 export const DEFAULT_OLLAMA_MODEL = "gpt-oss:120b";
 
 export type Provider =

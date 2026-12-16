@@ -40,7 +40,7 @@ test("on Vercel an Ollama primary falls back to the gateway default", () => {
     providers.map((p) => [p.name, p.model]),
     [
       ["ollama", "gpt-oss:120b"],
-      ["gateway", "openai/gpt-5.6-luna"],
+      ["gateway", "openai/gpt-oss-120b"],
     ],
   );
 });
@@ -67,7 +67,7 @@ test("AI_FALLBACK_MODEL comes right after the primary", () => {
     [
       ["ollama", "gpt-oss:120b"],
       ["gateway", "anthropic/claude-sonnet-5"],
-      ["gateway", "openai/gpt-5.6-luna"],
+      ["gateway", "openai/gpt-oss-120b"],
     ],
   );
 });
@@ -81,7 +81,7 @@ test("an unpaid Ollama model falls back to the Ollama default, then the gateway"
     [
       ["ollama", "glm-5.2"],
       ["ollama", "gpt-oss:120b"],
-      ["gateway", "openai/gpt-5.6-luna"],
+      ["gateway", "openai/gpt-oss-120b"],
     ],
   );
 });
@@ -98,10 +98,10 @@ test("a route with no key is dropped", () => {
   assert.deepEqual(resolveProviders(envFrom({ AI_MODEL: "gpt-oss:120b" })), []);
 });
 
-test("unset model env defaults to openai/gpt-5.6-luna on the gateway", () => {
+test("unset model env defaults to openai/gpt-oss-120b on the gateway", () => {
   const [primary] = resolveProviders(envFrom({ VERCEL_OIDC_TOKEN: "oidc" }));
   assert.equal(primary.name, "gateway");
-  assert.equal(primary.model, "openai/gpt-5.6-luna");
+  assert.equal(primary.model, "openai/gpt-oss-120b");
 });
 
 test("an Ollama key alone runs the Ollama default", () => {

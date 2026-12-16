@@ -164,6 +164,29 @@ test("an AI Gateway failure falls over like any HTTP failure", async () => {
   assert.equal(calls.length, 1);
 });
 
+test("the gateway route classifies with low reasoning", async () => {
+  const gateway: Provider = { name: "gateway", model: "openai/gpt-oss-120b" };
+  const model = new MockLanguageModelV4({
+    doGenerate: async () => ({
+      content: [{ type: "text", text: JSON.stringify(ROWS) }],
+      finishReason: { unified: "stop", raw: "stop" },
+      usage: {
+        inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 1, text: 1, reasoning: 0 },
+      },
+      warnings: [],
+    }),
+  });
+  const { results } = await classifyArticles({
+    ticker: "TSLA",
+    articles: ARTICLES,
+    providers: [gateway],
+    modelFor: () => model,
+  });
+  assert.equal(results.filter((r) => r.classified).length, 2);
+  assert.equal(model.doGenerateCalls[0]?.reasoning, "low");
+});
+
 test("a 400 from the primary is fatal and does not fall over", async () => {
   const calls = await withFetch(
     () => status(400),
