@@ -12,7 +12,11 @@ from stock_sentiment import (
     DEFAULT_OPENAI_MODEL,
     __version__,
 )
-from stock_sentiment.ai_credentials import resolve_openai_credentials
+from stock_sentiment.ai_credentials import (
+    DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL,
+    resolve_openai_credentials,
+)
 from stock_sentiment.env import load_dotenv
 from stock_sentiment.errors import (
     ConfigurationError,
@@ -173,13 +177,15 @@ def build_parser() -> argparse.ArgumentParser:
     advanced = analyze.add_argument_group("Advanced config")
     advanced.add_argument(
         "--model",
-        default=os.environ.get("OPENAI_MODEL", DEFAULT_OPENAI_MODEL),
-        help=f"OpenAI model to use (default: {DEFAULT_OPENAI_MODEL} or OPENAI_MODEL)",
+        default=None,
+        help=f"Model to use (default: OLLAMA_MODEL or OPENAI_MODEL, else {DEFAULT_OLLAMA_MODEL} "
+        f"with an Ollama key or {DEFAULT_OPENAI_MODEL} with an OpenAI key)",
     )
     advanced.add_argument(
         "--openai-base-url",
-        default=os.environ.get("OPENAI_BASE_URL", DEFAULT_OPENAI_BASE_URL),
-        help=f"OpenAI-compatible API base URL (default: {DEFAULT_OPENAI_BASE_URL} or OPENAI_BASE_URL)",
+        default=None,
+        help=f"OpenAI-compatible API base URL (default: OLLAMA_BASE_URL or OPENAI_BASE_URL, else "
+        f"{DEFAULT_OLLAMA_BASE_URL} with an Ollama key or {DEFAULT_OPENAI_BASE_URL})",
     )
     advanced.add_argument(
         "--env-file",

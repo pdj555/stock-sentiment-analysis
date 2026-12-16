@@ -60,6 +60,12 @@ class TestSentimentOpenAIContract(unittest.TestCase):
 
         self.assertIn("text_format", mocked.call_args.kwargs)
         self.assertNotIn("response_format", mocked.call_args.kwargs)
+        text_format = mocked.call_args.kwargs["text_format"]
+        self.assertEqual(text_format["type"], "json_schema")
+        self.assertEqual(text_format["name"], "sentiment_results")
+        self.assertTrue(text_format["strict"])
+        self.assertIn("results", text_format["schema"]["properties"])
+        self.assertNotIn("json_schema", text_format)
 
         self.assertEqual(batch.missing_article_ids, ("a2",))
         self.assertTrue(batch.results[0].classified)
