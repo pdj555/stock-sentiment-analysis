@@ -296,6 +296,46 @@ class TestCli(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(mock_run_analysis.call_args.args[0].openai_model, "from-env-file")
 
+    def test_cli_ollama_key_alone_routes_to_ollama_cloud(self) -> None:
+        with patch.dict(os.environ, {"OLLAMA_API_KEY": "k"}, clear=True), patch(
+            "stock_sentiment.cli.load_dotenv"
+        ), patch(
+            "stock_sentiment.cli.run_analysis",
+            return_value=_fake_result(include_reason=False),
+        ) as mock_run_analysis:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                code = cli.main(["analyze", "TSLA", "--no-cache"])
+
+        self.assertEqual(code, 0)
+        request = mock_run_analysis.call_args.args[0]
+        self.assertEqual(request.openai_api_key, "k")
+        self.assertEqual(request.openai_base_url, "https://ollama.com/v1")
+        self.assertEqual(request.openai_model, "gpt-oss:120b")
+
+    def test_cli_model_and_base_url_flags_override_env(self) -> None:
+        with patch.dict(os.environ, {"OLLAMA_API_KEY": "k"}, clear=True), patch(
+            "stock_sentiment.cli.load_dotenv"
+        ), patch(
+            "stock_sentiment.cli.run_analysis",
+            return_value=_fake_result(include_reason=False),
+        ) as mock_run_analysis:
+            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                cli.main(
+                    [
+                        "analyze",
+                        "TSLA",
+                        "--no-cache",
+                        "--model",
+                        "glm-5.2",
+                        "--openai-base-url",
+                        "https://example.test/v1",
+                    ]
+                )
+
+        request = mock_run_analysis.call_args.args[0]
+        self.assertEqual(request.openai_model, "glm-5.2")
+        self.assertEqual(request.openai_base_url, "https://example.test/v1")
+
     def test_cli_dotenv_alias_still_sets_parser_backed_defaults(self) -> None:
         out = io.StringIO()
         err = io.StringIO()

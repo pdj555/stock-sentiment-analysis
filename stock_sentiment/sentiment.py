@@ -125,7 +125,8 @@ def _response_schema(include_reasons: bool) -> dict[str, Any]:
         "required": ["results"],
     }
 
-    return {"type": "json_schema", "json_schema": {"name": "sentiment_results", "schema": schema, "strict": True}}
+    # Responses API shape: name, schema and strict sit beside type, not under json_schema.
+    return {"type": "json_schema", "name": "sentiment_results", "schema": schema, "strict": True}
 
 
 @dataclass(frozen=True)

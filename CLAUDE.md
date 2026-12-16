@@ -49,17 +49,7 @@ Ollama ids need `OLLAMA_API_KEY`; gateway ids authenticate with `AI_GATEWAY_API_
 
 The web classifier lives in `lib/server/agent.ts`: one AI SDK `generateText` call with a JSON schema per batch. Ollama uses Chat Completions with `reasoning_effort=none`; the gateway uses the AI SDK gateway provider with low reasoning. Retries and fallbacks share one 45-second deadline.
 
-### GitHub Actions secrets
-
-Set per repository in GitHub → Settings → Secrets → Actions. Never paste keys into chat, commits, or shell history.
-
-| Secret | Role |
-| :-- | :-- |
-| `CLAUDE_CODE_OAUTH_TOKEN` | Primary auth for `@claude` workflows |
-| `OLLAMA_API_KEY` | Fallback when OAuth is unset |
-| `ANTHROPIC_API_KEY` | Last-resort Anthropic API key |
-
-Use `gh secret set SECRET_NAME -R pdj555/REPO` and enter the value at the prompt. Do not pipe from `.env` files.
+### Run
 
 Preferred:
 ```bash
