@@ -230,7 +230,11 @@ function describe(status: number | null): string {
 
 /** A route failed at the transport level: an HTTP status, or null for a timeout or network error. */
 class RouteError extends Error {
-  constructor(readonly status: number | null) {
+  constructor(
+    readonly status: number | null,
+    /** The provider's own message: server logs only, never the response. */
+    readonly detail = "",
+  ) {
     super(describe(status));
   }
 }
@@ -254,8 +258,9 @@ function toRouteError(error: unknown, signal: AbortSignal): RouteError | Upstrea
   const cause = RetryError.isInstance(error) ? error.lastError : error;
   if (APICallError.isInstance(cause) || isGatewayError(cause)) {
     const status = (cause as { statusCode?: unknown }).statusCode;
-    if (typeof status !== "number") return new RouteError(null);
-    return status >= 300 ? new RouteError(status) : new UpstreamError(MALFORMED);
+    const detail = (cause as Error).message.slice(0, 300);
+    if (typeof status !== "number") return new RouteError(null, detail);
+    return status >= 300 ? new RouteError(status, detail) : new UpstreamError(MALFORMED);
   }
   if (isTransportError(cause)) return new RouteError(null);
   console.error(`[classify] unexpected error: ${cause instanceof Error ? cause.name : typeof cause}`);
@@ -327,7 +332,7 @@ export async function classifyArticles({
       return normalizeClassification(rows, articles);
     } catch (error) {
       if (!(error instanceof RouteError)) throw error;
-      console.warn(`[classify] ${provider.name} ${provider.model} failed: ${error.message}`);
+      console.warn(`[classify] ${provider.name} ${provider.model} failed: ${error.message} ${error.detail}`);
       failures.push(`${provider.name}: ${error.message}`);
       const eligible = error.status === null || isFallbackEligible(error.status);
       if (eligible && !signal.aborted && index < providers.length - 1) continue;
