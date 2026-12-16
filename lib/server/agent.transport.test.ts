@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { MockLanguageModelV4 } from "ai/test";
 import { classifyArticles } from "./agent";
 import { ConfigError, UpstreamError } from "./errors";
 import type { RawArticle } from "./news";
-import type { Provider } from "./providers";
+import { languageModel, type Provider } from "./providers";
 
 const PRIMARY: Provider = {
   name: "ollama",
@@ -135,6 +136,32 @@ test("falls over from a rate-limited primary to the fallback", async () => {
   );
   assert.equal(calls.filter((c) => c.url.startsWith("https://primary")).length, 3);
   assert.equal(calls.at(-1)?.headers.get("authorization"), "Bearer fallback-key");
+});
+
+test("an AI Gateway failure falls over like any HTTP failure", async () => {
+  const gateway: Provider = { name: "gateway", model: "openai/gpt-5.6-luna" };
+  const failing = new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw Object.assign(new Error("Insufficient funds"), {
+        [Symbol.for("vercel.ai.gateway.error")]: true,
+        statusCode: 402,
+        isRetryable: false,
+      });
+    },
+  });
+  const calls = await withFetch(
+    () => completion(JSON.stringify(ROWS)),
+    async () => {
+      const { results } = await classifyArticles({
+        ticker: "TSLA",
+        articles: ARTICLES,
+        providers: [gateway, PRIMARY],
+        modelFor: (provider) => (provider.name === "gateway" ? failing : languageModel(provider)),
+      });
+      assert.equal(results.filter((r) => r.classified).length, 2);
+    },
+  );
+  assert.equal(calls.length, 1);
 });
 
 test("a 400 from the primary is fatal and does not fall over", async () => {

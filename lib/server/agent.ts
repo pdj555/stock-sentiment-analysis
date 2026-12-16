@@ -244,15 +244,21 @@ function isTransportError(error: unknown): boolean {
   );
 }
 
+/** AI Gateway errors carry a status like APICallError but are a separate class. */
+function isGatewayError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && Symbol.for("vercel.ai.gateway.error") in error;
+}
+
 function toRouteError(error: unknown, signal: AbortSignal): RouteError | UpstreamError {
   if (signal.aborted) return new RouteError(null);
   const cause = RetryError.isInstance(error) ? error.lastError : error;
-  if (APICallError.isInstance(cause)) {
-    const status = cause.statusCode;
-    if (status === undefined || status >= 300) return new RouteError(status ?? null);
-    return new UpstreamError(MALFORMED);
+  if (APICallError.isInstance(cause) || isGatewayError(cause)) {
+    const status = (cause as { statusCode?: unknown }).statusCode;
+    if (typeof status !== "number") return new RouteError(null);
+    return status >= 300 ? new RouteError(status) : new UpstreamError(MALFORMED);
   }
   if (isTransportError(cause)) return new RouteError(null);
+  console.error(`[classify] unexpected error: ${cause instanceof Error ? cause.name : typeof cause}`);
   return new UpstreamError(MALFORMED);
 }
 
@@ -321,6 +327,7 @@ export async function classifyArticles({
       return normalizeClassification(rows, articles);
     } catch (error) {
       if (!(error instanceof RouteError)) throw error;
+      console.warn(`[classify] ${provider.name} ${provider.model} failed: ${error.message}`);
       failures.push(`${provider.name}: ${error.message}`);
       const eligible = error.status === null || isFallbackEligible(error.status);
       if (eligible && !signal.aborted && index < providers.length - 1) continue;
